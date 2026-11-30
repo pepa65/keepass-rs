@@ -98,11 +98,11 @@ pub fn seeded_rng() -> StdRng {
 }
 
 pub fn fast_argon2() -> KdfConfig {
-	KdfConfig::Argon2 { iterations: 1, memory: 64 * 1024, parallelism: 1, version: argon2::Version::Version13 }
+	KdfConfig::Argon2 { iterations: 1, memory: 64 * 1024, parallelism: 1, version: argon2::Version::V0x13 }
 }
 
 pub fn fast_argon2id() -> KdfConfig {
-	KdfConfig::Argon2id { iterations: 1, memory: 64 * 1024, parallelism: 1, version: argon2::Version::Version13 }
+	KdfConfig::Argon2id { iterations: 1, memory: 64 * 1024, parallelism: 1, version: argon2::Version::V0x13 }
 }
 
 pub fn fast_aes_kdf() -> KdfConfig {

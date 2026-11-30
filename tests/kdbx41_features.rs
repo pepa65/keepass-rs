@@ -15,7 +15,7 @@ const PASSWORD: &str = "demopass";
 
 fn fast_kdbx41_config() -> DatabaseConfig {
 	let mut cfg = DatabaseConfig::default();
-	cfg.kdf_config = KdfConfig::Argon2 { iterations: 1, memory: 64 * 1024, parallelism: 1, version: argon2::Version::Version13 };
+	cfg.kdf_config = KdfConfig::Argon2 { iterations: 1, memory: 64 * 1024, parallelism: 1, version: argon2::Version::V0x13 };
 	cfg
 }
 

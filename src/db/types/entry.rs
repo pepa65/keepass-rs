@@ -93,9 +93,7 @@ impl Entry {
 	/// Set an unprotected field only if its value or protection differs.
 	/// Returns true if the field was changed.
 	pub fn update_unprotected(&mut self, key: &str, value: &str) -> bool {
-		if self.fields.get(key).is_some_and(|current| {
-			!current.is_protected() && current.get() == value
-		}) {
+		if self.fields.get(key).is_some_and(|current| !current.is_protected() && current.get() == value) {
 			return false;
 		}
 
@@ -106,9 +104,7 @@ impl Entry {
 	/// Set a protected field only if its value or protection differs.
 	/// Returns true if the field was changed.
 	pub fn update_protected(&mut self, key: &str, value: &str) -> bool {
-		if self.fields.get(key).is_some_and(|current| {
-			current.is_protected() && current.get() == value
-		}) {
+		if self.fields.get(key).is_some_and(|current| current.is_protected() && current.get() == value) {
 			return false;
 		}
 

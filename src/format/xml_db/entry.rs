@@ -278,6 +278,22 @@ mod tests {
 	}
 
 	#[test]
+	fn test_deserialize_entry_with_interleaved_string_fields() {
+		let xml = r#"<Entry>
+			<UUID>AAECAwQFBgcICQoLDA0ODw==</UUID>
+			<String><Key>Title</Key><Value>Example Title</Value></String>
+			<Times><CreationTime>2023-10-05T12:34:56Z</CreationTime></Times>
+			<String><Key>Notes</Key><Value>set later</Value></String>
+			<AutoType><Enabled>True</Enabled></AutoType>
+			<String><Key>Custom</Key><Value>also later</Value></String>
+		</Entry>"#;
+		let entry: Test<Entry> = quick_xml::de::from_str(xml).unwrap();
+		let keys: Vec<_> = entry.0.string_fields.iter().map(|field| field.key.as_str()).collect();
+		assert_eq!(keys, ["Title", "Notes", "Custom"]);
+		assert!(entry.0.times.is_some());
+	}
+
+	#[test]
 	fn test_deserialize_entry_minimal() {
 		let xml = r#"<Entry>
             <UUID>AAECAwQFBgcICQoLDA0ODw==</UUID>

@@ -79,4 +79,8 @@ pub enum CryptographyError {
 	/// Errors related to the Argon2 key derivation function
 	#[error(transparent)]
 	Argon2(#[from] argon2::Error),
+
+	/// The Argon2 iteration count exceeds the implementation's range
+	#[error("Argon2 iteration count exceeds the maximum supported value")]
+	Argon2IterationCountTooLarge,
 }

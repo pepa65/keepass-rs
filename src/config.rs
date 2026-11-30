@@ -60,7 +60,7 @@ impl Default for DatabaseConfig {
 			outer_cipher_config: OuterCipherConfig::AES256,
 			compression_config: CompressionConfig::GZip,
 			inner_cipher_config: InnerCipherConfig::ChaCha20,
-			kdf_config: KdfConfig::Argon2 { iterations: 50, memory: 1024 * 1024, parallelism: 4, version: argon2::Version::Version13 },
+			kdf_config: KdfConfig::Argon2 { iterations: 50, memory: 1024 * 1024, parallelism: 4, version: argon2::Version::V0x13 },
 			public_custom_data: None,
 		}
 	}
@@ -267,7 +267,7 @@ pub enum KdfConfig {
 }
 
 fn serialize_argon2_version<S: serde::Serializer>(version: &argon2::Version, serializer: S) -> Result<S::Ok, S::Error> {
-	serializer.serialize_u32(version.as_u32())
+	serializer.serialize_u32(*version as u32)
 }
 
 impl KdfConfig {
@@ -300,7 +300,7 @@ impl KdfConfig {
 				iterations: *iterations,
 				parallelism: *parallelism,
 				version: *version,
-				variant: argon2::Variant::Argon2d,
+				algorithm: argon2::Algorithm::Argon2d,
 			}),
 			KdfConfig::Argon2id { memory, iterations, parallelism, version } => Box::new(kdf::Argon2Kdf {
 				memory: *memory,
@@ -308,7 +308,7 @@ impl KdfConfig {
 				iterations: *iterations,
 				parallelism: *parallelism,
 				version: *version,
-				variant: argon2::Variant::Argon2id,
+				algorithm: argon2::Algorithm::Argon2id,
 			}),
 		}
 	}
@@ -329,7 +329,7 @@ impl KdfConfig {
 				vd.set(KDF_SALT, seed.to_vec());
 				vd.set(KDF_ITERATIONS, *iterations);
 				vd.set(KDF_PARALLELISM, *parallelism);
-				vd.set(KDF_VERSION, version.as_u32());
+				vd.set(KDF_VERSION, *version as u32);
 			}
 			KdfConfig::Argon2id { memory, iterations, parallelism, version } => {
 				vd.set(KDF_ID, KDF_ARGON2ID.to_vec());
@@ -337,7 +337,7 @@ impl KdfConfig {
 				vd.set(KDF_SALT, seed.to_vec());
 				vd.set(KDF_ITERATIONS, *iterations);
 				vd.set(KDF_PARALLELISM, *parallelism);
-				vd.set(KDF_VERSION, version.as_u32());
+				vd.set(KDF_VERSION, *version as u32);
 			}
 		}
 
@@ -364,8 +364,8 @@ impl TryFrom<VariantDictionary> for (KdfConfig, Vec<u8>) {
 			let version: u32 = *vd.get_typed(KDF_VERSION)?;
 
 			let version = match version {
-				0x10 => argon2::Version::Version10,
-				0x13 => argon2::Version::Version13,
+				0x10 => argon2::Version::V0x10,
+				0x13 => argon2::Version::V0x13,
 				_ => return Err(KdfConfigError::InvalidKDFVersion { version }),
 			};
 
@@ -378,8 +378,8 @@ impl TryFrom<VariantDictionary> for (KdfConfig, Vec<u8>) {
 			let version: u32 = *vd.get_typed(KDF_VERSION)?;
 
 			let version = match version {
-				0x10 => argon2::Version::Version10,
-				0x13 => argon2::Version::Version13,
+				0x10 => argon2::Version::V0x10,
+				0x13 => argon2::Version::V0x13,
 				_ => return Err(KdfConfigError::InvalidKDFVersion { version }),
 			};
 

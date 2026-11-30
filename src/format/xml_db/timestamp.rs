@@ -65,10 +65,7 @@ impl<'de> Deserialize<'de> for Timestamp {
 
 				let bytes: [u8; 8] = v.try_into().map_err(|_| serde::de::Error::custom("KDBX timestamp must contain exactly 8 bytes"))?;
 				let seconds = i64::from_le_bytes(bytes);
-				let span = jiff::Span::new()
-					.try_days(seconds / 86_400)
-					.map_err(serde::de::Error::custom)?
-					.seconds(seconds % 86_400);
+				let span = jiff::Span::new().try_days(seconds / 86_400).map_err(serde::de::Error::custom)?.seconds(seconds % 86_400);
 				let ndt = get_epoch_baseline().checked_add(span).map_err(serde::de::Error::custom)?;
 
 				Ok(Timestamp::new_base64(ndt))
@@ -160,5 +157,4 @@ mod tests {
 			}
 		}
 	}
-
 }

@@ -69,9 +69,6 @@ mod tests {
 
 		let times: Times = quick_xml::de::from_str(xml).unwrap();
 
-		assert_eq!(
-			times.last_modification_time.unwrap().time,
-			"2023-10-06T12:34:56".parse::<jiff::civil::DateTime>().unwrap()
-		);
+		assert_eq!(times.last_modification_time.unwrap().time, "2023-10-06T12:34:56".parse::<jiff::civil::DateTime>().unwrap());
 	}
 }
