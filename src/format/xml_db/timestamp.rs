@@ -55,6 +55,10 @@ impl<'de> Deserialize<'de> for Timestamp {
 		D: serde::Deserializer<'de>,
 	{
 		let t = String::deserialize(deserializer)?;
+		// Passbolt exports an empty ExpiryTime for entries that never expire.
+		if t.is_empty() {
+			return Ok(Timestamp::new_base64(get_epoch_baseline()));
+		}
 
 		match DateTime::strptime("%Y-%m-%dT%H:%M:%SZ", &t) {
 			Ok(ndt) => Ok(Timestamp::new_iso8601(ndt)),
@@ -140,9 +144,20 @@ mod tests {
 	}
 	#[test]
 	fn malformed_binary_timestamps_return_errors() {
-		for bytes in [vec![], vec![0; 7], vec![0; 9], i64::MAX.to_le_bytes().to_vec(), i64::MIN.to_le_bytes().to_vec()] {
+		for bytes in [vec![0; 7], vec![0; 9], i64::MAX.to_le_bytes().to_vec(), i64::MIN.to_le_bytes().to_vec()] {
 			let encoded = base64_engine::STANDARD.encode(bytes);
 			assert!(quick_xml::de::from_str::<Timestamp>(&encoded).is_err());
+		}
+	}
+
+	#[test]
+	fn empty_expiry_time_uses_kdbx_baseline() {
+		use crate::format::xml_db::times::Times;
+
+		for xml in ["<Times><ExpiryTime></ExpiryTime></Times>", "<Times><ExpiryTime/></Times>"] {
+			let times: Times = quick_xml::de::from_str(xml).unwrap();
+			assert_eq!(times.expiry_time.time, get_epoch_baseline());
+			assert!(matches!(times.expiry_time.mode, TimestampMode::Base64));
 		}
 	}
 
