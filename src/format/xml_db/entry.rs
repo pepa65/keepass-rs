@@ -45,42 +45,18 @@ pub struct Entry {
 }
 
 impl Entry {
-	fn consume_protected_fields(&self, inner_decryptor: &mut dyn Cipher) -> Result<(), UnprotectError> {
-		for field in &self.string_fields {
-			if field.value.protected {
-				let encoded = field.value.value.as_deref().unwrap_or_default();
-				let decoded = Zeroizing::new(base64_engine::STANDARD.decode(encoded)?);
-				let _decrypted = inner_decryptor.decrypt(&decoded)?;
-			}
-		}
-
-		if let Some(history) = &self.history {
-			for entry in &history.entries {
-				entry.consume_protected_fields(inner_decryptor)?;
-			}
-		}
-
-		Ok(())
-	}
-
-	pub(crate) fn xml_to_db_handle(self, mut target: crate::db::EntryMut<'_>, inner_decryptor: &mut dyn Cipher) -> Result<(), UnprotectError> {
+	pub(crate) fn xml_to_db_handle(self, mut target: crate::db::EntryMut<'_>) -> Result<(), UnprotectError> {
 		target.times = self.times.map(|t| t.into()).unwrap_or_default();
 		for field in &self.string_fields {
 			let fval = field.value.value.as_deref().unwrap_or_default();
 			let value = if field.value.protected {
-				let fval = Zeroizing::new(base64_engine::STANDARD.decode(fval)?);
-				let decrypted = inner_decryptor.decrypt(&fval)?;
+				let decrypted = Zeroizing::new(base64_engine::STANDARD.decode(fval)?);
 				let value = String::from_utf8_lossy(&decrypted).into_owned();
 				crate::db::Value::protected(value)
 			} else {
 				crate::db::Value::unprotected(fval)
 			};
 			target.fields.insert(field.key.clone(), value);
-		}
-		if let Some(history) = &self.history {
-			for entry in &history.entries {
-				entry.consume_protected_fields(inner_decryptor)?;
-			}
 		}
 		Ok(())
 	}

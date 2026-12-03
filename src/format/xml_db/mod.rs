@@ -9,6 +9,7 @@ pub mod custom_serde;
 pub mod entry;
 pub mod group;
 pub mod meta;
+mod protected;
 pub mod times;
 pub mod timestamp;
 
@@ -27,8 +28,9 @@ use crate::{
 };
 
 pub fn parse_xml(data: &[u8], inner_decryptor: &mut dyn Cipher) -> Result<crate::db::Database, ParseXmlError> {
-	let kdbx: KeePassFile = quick_xml::de::from_reader(data)?;
-	Ok(kdbx.xml_to_db(inner_decryptor)?)
+	let data = protected::unprotect_xml(data, inner_decryptor)?;
+	let kdbx: KeePassFile = quick_xml::de::from_reader(data.as_slice())?;
+	Ok(kdbx.xml_to_db()?)
 }
 
 /// Errors that can occur during parsing of the inner XML database of a KDBX file
@@ -60,9 +62,9 @@ struct KeePassFile {
 
 impl KeePassFile {
 	/// Convert from XML representation to database representation.
-	fn xml_to_db(self, inner_decryptor: &mut dyn Cipher) -> Result<crate::db::Database, UnprotectError> {
+	fn xml_to_db(self) -> Result<crate::db::Database, UnprotectError> {
 		let mut db = crate::db::Database::new_with_root_id(GroupId::from_uuid(self.root.group.uuid.0));
-		self.root.group.xml_to_db_handle(db.root_mut(), inner_decryptor)?;
+		self.root.group.xml_to_db_handle(db.root_mut())?;
 		Ok(db)
 	}
 
@@ -131,6 +133,32 @@ pub struct DeletedObject {
 #[allow(clippy::unwrap_used)]
 #[cfg(test)]
 mod tests {
+	#[test]
+	fn decrypts_protected_fields_on_both_sides_of_history() {
+		let cipher = || crate::config::InnerCipherConfig::ChaCha20.get_cipher(b"test key").unwrap();
+		let mut encryptor = cipher();
+		let mut protect = |value: &str| super::base64_engine::STANDARD.encode(encryptor.encrypt(value.as_bytes()).unwrap());
+		let xml = format!(
+			r#"<KeePassFile><Meta/><Root><Group>
+				<UUID>tP/vJ/3uSHyomfPZ4dXVlg==</UUID><Name>Root</Name>
+				<Entry><UUID>AAECAwQFBgcICQoLDA0ODw==</UUID>
+					<String><Key>PIN</Key><Value Protected="True">{}</Value></String>
+					<History><Entry><UUID>AAECAwQFBgcICQoLDA0ODw==</UUID>
+						<String><Key>Password</Key><Value Protected="True">{}</Value></String>
+					</Entry></History>
+					<String><Key>Password</Key><Value Protected="True">{}</Value></String>
+				</Entry>
+			</Group></Root></KeePassFile>"#,
+			protect("1234"),
+			protect("old password"),
+			protect("new password"),
+		);
+		let db = super::parse_xml(xml.as_bytes(), &mut *cipher()).unwrap();
+		let entry = db.entries.values().next().unwrap();
+		assert_eq!(entry.get("PIN"), Some("1234"));
+		assert_eq!(entry.get("Password"), Some("new password"));
+		assert!(entry.fields.get("Password").unwrap().is_protected());
+	}
 	use super::*;
 	#[derive(Serialize, Deserialize)]
 	struct Test<T>(T);
