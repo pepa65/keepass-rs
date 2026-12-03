@@ -17,9 +17,9 @@
 ## Usage
 Add the following to the `[dependencies]` section of your `Cargo.toml`:
 
-`keepass = { package = "kplib", version = "0.18.1" }`
+`keepass = { package = "kplib", version = "0.25.0" }`
 
 This allows you to use the `keepass::` prefix.
 If you're happy using the `kplib::` prefix, just use:
 
-`kplib = "0.18"`
+`kplib = "0.25.0"`
