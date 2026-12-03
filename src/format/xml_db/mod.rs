@@ -36,7 +36,7 @@ pub fn parse_xml(
     inner_decryptor: &mut dyn Cipher,
 ) -> Result<crate::db::Database, ParseXmlError> {
     let kdbx: KeePassFile = quick_xml::de::from_reader(data)?;
-    Ok(kdbx.xml_to_db(inner_decryptor, header_attachments)?)
+    kdbx.xml_to_db(inner_decryptor, header_attachments)
 }
 
 /// Errors that can occur during parsing of the inner XML database of a KDBX file
@@ -51,6 +51,11 @@ pub enum ParseXmlError {
     /// encryption methods.
     #[error("Error unprotecting entry: {0}")]
     Unprotect(#[from] UnprotectError),
+
+    /// Two attachments have the same ID, in the inner header and `Meta/Binaries` or twice in
+    /// `Meta/Binaries`.
+    #[error("Attachment ID {0} is used more than once")]
+    DuplicateAttachmentId(usize),
 }
 
 #[cfg(feature = "save_kdbx4")]
@@ -59,6 +64,15 @@ pub fn to_xml(
     db: &crate::db::Database,
     inner_encryptor: &mut dyn Cipher,
 ) -> Result<(Vec<u8>, Vec<crate::db::Value<Vec<u8>>>), DatabaseSaveError> {
+    // The file refers to attachments by their position in the inner header,
+    // so the IDs must run 0..n; removing an attachment leaves a gap.
+    let renumbered;
+    let db = if db.has_dense_attachment_ids() {
+        db
+    } else {
+        renumbered = db.with_dense_attachment_ids();
+        &renumbered
+    };
     let kdbx = KeePassFile::db_to_xml(db, inner_encryptor)?;
     let xml = quick_xml::se::to_string_with_root("KeePassFile", &kdbx)?
         .as_bytes()
@@ -90,7 +104,7 @@ impl KeePassFile {
         mut self,
         inner_decryptor: &mut dyn Cipher,
         header_attachments: &[Value<Vec<u8>>],
-    ) -> Result<crate::db::Database, UnprotectError> {
+    ) -> Result<crate::db::Database, ParseXmlError> {
         let mut db = crate::db::Database::new_with_root_id(GroupId::from_uuid(self.root.group.uuid.0));
 
         let mut attachments = HashMap::new();
@@ -108,7 +122,12 @@ impl KeePassFile {
         // convert XML attachments (KDBX3-style) to database attachments
         if let Some(binaries) = self.meta.binaries.take() {
             for binary in binaries.binaries {
-                let id = crate::db::AttachmentId::next_free(&db);
+                // Entries point at the pool by the ID attribute (`<Value Ref="N"/>`),
+                // so the attachment has to keep that ID.
+                let id = crate::db::AttachmentId::new(binary.id);
+                if attachments.contains_key(&id) {
+                    return Err(ParseXmlError::DuplicateAttachmentId(binary.id));
+                }
                 let data = binary.xml_to_db(inner_decryptor)?;
 
                 attachments.insert(
@@ -157,6 +176,15 @@ impl KeePassFile {
 
         db.attachments = attachments;
         db.custom_icons = custom_icons;
+
+        // Populate Attachment back-reference sets from the entries that refer to them, current
+        // versions and history alike. Without them, removing an attachment from one version
+        // would drop the data every other version and entry still uses.
+        let entry_ids: Vec<crate::db::EntryId> = db.entries.keys().copied().collect();
+        for entry_id in entry_ids {
+            let attachment_ids = db.entry_attachment_ids(entry_id);
+            db.sync_attachment_refs(entry_id, attachment_ids);
+        }
 
         // Re-populate CustomIcon back-reference sets.
         //
@@ -343,6 +371,39 @@ mod tests {
 
         assert!(serialized.contains("<DeletionTime>"));
         assert!(!serialized.contains("<deletion_time>"));
+    }
+
+    fn parse_binaries(
+        binaries: &str,
+        header_attachments: &[Value<Vec<u8>>],
+    ) -> Result<crate::db::Database, ParseXmlError> {
+        let xml = format!(
+            "<KeePassFile><Meta><Binaries>{binaries}</Binaries></Meta><Root><Group>\
+             <UUID>tP/vJ/3uSHyomfPZ4dXVlg==</UUID><Name></Name></Group></Root></KeePassFile>"
+        );
+        let mut cipher = crate::config::InnerCipherConfig::Plain.get_cipher(&[]).unwrap();
+        parse_xml(xml.as_bytes(), header_attachments, &mut *cipher)
+    }
+
+    #[test]
+    fn attachment_ids_are_unique() {
+        let header = [Value::unprotected(b"header".to_vec())];
+
+        // "eG1s" is "xml"
+        let res = parse_binaries(r#"<Binary ID="0">eG1s</Binary>"#, &header);
+        assert!(matches!(res, Err(ParseXmlError::DuplicateAttachmentId(0))));
+
+        let res = parse_binaries(r#"<Binary ID="1">eG1s</Binary><Binary ID="1">eG1s</Binary>"#, &[]);
+        assert!(matches!(res, Err(ParseXmlError::DuplicateAttachmentId(1))));
+
+        let db = parse_binaries(r#"<Binary ID="1">eG1s</Binary>"#, &header).unwrap();
+        let data = |id| {
+            db.attachments
+                .get(&crate::db::AttachmentId::new(id))
+                .map(|a| a.data.get().clone())
+        };
+        assert_eq!(data(0), Some(b"header".to_vec()));
+        assert_eq!(data(1), Some(b"xml".to_vec()));
     }
 
     #[test]
