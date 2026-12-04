@@ -29,7 +29,7 @@ secrecy = "0.10.3"
 jiff = { version = "1", default-features = false, features = ["std", "serde"] }
 
 # cryptography
-argon2 = { version = "0.6", features = ["zeroize"] }
+argon2 = { version = "0.6", features = ["zeroize", "parallel"] }
 sha2 = { version = "0.11", features = ["zeroize"] }
 aes = { version = "0.9", features = ["zeroize"] }
 hmac = { version = "0.13", features = ["zeroize"] }
