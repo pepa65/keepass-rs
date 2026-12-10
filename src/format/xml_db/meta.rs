@@ -47,10 +47,10 @@ pub struct Meta {
 	memory_protection: Option<MemoryProtection>,
 
 	#[serde(default, with = "cs_opt_bool", skip_serializing_if = "Option::is_none")]
-	recycle_bin_enabled: Option<bool>,
+	pub(super) recycle_bin_enabled: Option<bool>,
 
 	#[serde(default, rename = "RecycleBinUUID", with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
-	recycle_bin_uuid: Option<UUID>,
+	pub(super) recycle_bin_uuid: Option<UUID>,
 
 	#[serde(default, with = "cs_opt_string", skip_serializing_if = "Option::is_none")]
 	recycle_bin_changed: Option<Timestamp>,

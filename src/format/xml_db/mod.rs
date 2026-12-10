@@ -65,13 +65,21 @@ impl KeePassFile {
 	fn xml_to_db(self) -> Result<crate::db::Database, UnprotectError> {
 		let mut db = crate::db::Database::new_with_root_id(GroupId::from_uuid(self.root.group.uuid.0));
 		self.root.group.xml_to_db_handle(db.root_mut())?;
+		db.recycle_bin_enabled = self.meta.recycle_bin_enabled.unwrap_or(false);
+		db.recycle_bin = self
+			.meta
+			.recycle_bin_uuid
+			.map(|uuid| GroupId::from_uuid(uuid.0))
+			.filter(|id| *id != db.root().id() && db.group(*id).is_some());
 		Ok(db)
 	}
 
 	/// Convert from database representation to XML representation.
 	fn db_to_xml(db: &crate::db::Database, inner_cipher: &mut dyn Cipher) -> Result<Self, CryptographyError> {
 		let group = Group::db_to_xml(db.root(), inner_cipher)?;
-		let meta = Meta::default();
+		let mut meta = Meta::default();
+		meta.recycle_bin_enabled = Some(db.recycle_bin_enabled);
+		meta.recycle_bin_uuid = db.recycle_bin.map(|id| UUID(id.uuid()));
 		let deleted_objects = None;
 		Ok(KeePassFile { meta, root: Root { group, deleted_objects } })
 	}
