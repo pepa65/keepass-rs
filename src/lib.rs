@@ -10,4 +10,4 @@ pub(crate) mod format;
 mod key;
 
 pub use self::db::Database;
-pub use self::key::{DatabaseKey, DatabaseKeyError};
+pub use self::key::{DatabaseKey, DatabaseKeyError, PasswordComponent};

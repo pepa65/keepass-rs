@@ -5,7 +5,7 @@ use quick_xml::{XmlVersion, encoding::EncodingError, events::Event, reader::Read
 use thiserror::Error;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::crypt::sha256_element;
+use crate::crypt::{sha256_element, sha256_key};
 
 pub type KeyElement = Zeroizing<Vec<u8>>;
 pub type KeyElements = Vec<KeyElement>;
@@ -110,17 +110,61 @@ fn parse_keyfile(buffer: &[u8]) -> Result<KeyElement, DatabaseKeyError> {
 	Ok(sha256_element(&[buffer]))
 }
 
-/// A KeePass key, which might consist of a password and/or a keyfile
+/// The SHA-256 password factor used in a KeePass composite key.
+///
+/// Treat this as a password. It can replace the password when unlocking a vault
+/// with this factor, and its unsalted digest can be used to check password guesses.
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
+pub struct PasswordComponent(Zeroizing<[u8; 32]>);
+
+impl PasswordComponent {
+	/// Derive the component from the UTF-8 bytes of a password.
+	pub fn from_password(password: &str) -> Self {
+		let digest = sha256_key(&[password.as_bytes()]);
+		let mut bytes = Zeroizing::new([0; 32]);
+		bytes.copy_from_slice(digest.as_slice());
+		Self(bytes)
+	}
+
+	/// Copy a previously derived password component from protected storage.
+	///
+	/// The caller is responsible for wiping the source buffer.
+	pub fn from_bytes(bytes: &[u8; 32]) -> Self {
+		let mut component = Zeroizing::new([0; 32]);
+		component.copy_from_slice(bytes);
+		Self(component)
+	}
+
+	/// Borrow the raw component bytes. Protect them like the password.
+	pub fn as_bytes(&self) -> &[u8; 32] {
+		&self.0
+	}
+}
+
+impl std::fmt::Debug for PasswordComponent {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("PasswordComponent([REDACTED])")
+	}
+}
+
+/// A KeePass key, which might consist of a password component and/or a keyfile
 #[derive(Debug, Clone, Default, PartialEq, Zeroize, ZeroizeOnDrop)]
 pub struct DatabaseKey {
-	password: Option<Zeroizing<String>>,
+	password: Option<PasswordComponent>,
 	keyfile: Option<Zeroizing<Vec<u8>>>,
 }
 
 impl DatabaseKey {
 	/// Modify the database key to include a password
-	pub fn with_password(mut self, password: &str) -> Self {
-		self.password = Some(password.to_string().into());
+	pub fn with_password(self, password: &str) -> Self {
+		self.with_password_component(PasswordComponent::from_password(password))
+	}
+
+	/// Set the precomputed password factor, replacing any previous password factor.
+	///
+	/// Vaults configured with a keyfile still require that keyfile.
+	pub fn with_password_component(mut self, component: PasswordComponent) -> Self {
+		self.password = Some(component);
 		self
 	}
 
@@ -159,7 +203,7 @@ impl DatabaseKey {
 		let mut out = Vec::new();
 
 		if let Some(p) = &self.password {
-			out.push(sha256_element(&[p.as_bytes()]));
+			out.push(Zeroizing::new(p.as_bytes().to_vec()));
 		}
 
 		if let Some(ref f) = self.keyfile {
@@ -230,6 +274,39 @@ mod key_tests {
 
 	fn first(ke: &[super::KeyElement]) -> Result<&[u8], DatabaseKeyError> {
 		ke.first().map(|k| k.as_slice()).ok_or(DatabaseKeyError::EmptyKey)
+	}
+
+	#[test]
+	fn password_component_replaces_the_same_factor_and_still_requires_keyfile() -> Result<(), Box<dyn std::error::Error>> {
+		use crate::{Database, PasswordComponent};
+
+		let component = PasswordComponent::from_password("test password");
+		let restored = PasswordComponent::from_bytes(component.as_bytes());
+		let keyfile = [42_u8; 32];
+		let password_key = DatabaseKey::new()
+			.with_password_component(PasswordComponent::from_password("wrong password"))
+			.with_password("test password")
+			.with_keyfile(&mut keyfile.as_slice())?;
+		let component_key = DatabaseKey::new()
+			.with_password("wrong password")
+			.with_password_component(restored.clone())
+			.with_keyfile(&mut keyfile.as_slice())?;
+		assert_eq!(password_key.get_key_elements()?, component_key.get_key_elements()?);
+		assert_eq!(format!("{restored:?}"), "PasswordComponent([REDACTED])");
+
+		let mut db = Database::new();
+		db.root_mut().add_entry().set_unprotected("Title", "Password component test");
+		for save_key in [&password_key, &component_key] {
+			let mut bytes = Vec::new();
+			db.save(&mut bytes, save_key)?;
+			for read_key in [&password_key, &component_key] {
+				let opened = Database::open(&mut bytes.as_slice(), read_key.clone())?;
+				assert_eq!(opened.iter_all_entries().count(), 1);
+			}
+			let missing_keyfile = DatabaseKey::new().with_password_component(restored.clone());
+			assert!(Database::open(&mut bytes.as_slice(), missing_keyfile).is_err());
+		}
+		Ok(())
 	}
 
 	#[test]
