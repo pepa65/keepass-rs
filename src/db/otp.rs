@@ -29,7 +29,7 @@ impl std::str::FromStr for TOTPAlgorithm {
 	type Err = TOTPError;
 
 	fn from_str(s: &str) -> Result<Self, Self::Err> {
-		match s {
+		match s.to_uppercase().as_str() {
 			"SHA1" => Ok(Self::Sha1),
 			"SHA256" => Ok(Self::Sha256),
 			"SHA512" => Ok(Self::Sha512),
@@ -145,9 +145,10 @@ impl std::str::FromStr for TOTP {
 			}
 		}
 
-		let secret = secret.ok_or(TOTPError::MissingField("secret"))?;
+		let mut secret = secret.ok_or(TOTPError::MissingField("secret"))?;
+		secret.retain(|c| !c.is_whitespace());
+		secret.make_ascii_uppercase();
 		let secret = base32::decode(base32::Alphabet::Rfc4648 { padding: true }, &secret).ok_or(TOTPError::Base32)?;
-
 		Ok(Self { label, secret, issuer, period, digits, algorithm })
 	}
 }
@@ -363,6 +364,23 @@ mod kdbx4_otp_tests {
 		};
 
 		assert_eq!(totp.value_at(1234).code, "00000000000638806863");
+	}
+
+	#[test]
+	fn totp_lenient_secret_and_algorithm_case() -> Result<(), TOTPError> {
+		let otp = "otpauth://totp/X:a?secret=jbsw%20y3dp%20ehpk%203pxp&digits=6&algorithm=sha1".parse::<TOTP>()?;
+		assert_eq!(otp.get_secret(), "JBSWY3DPEHPK3PXP");
+		assert_eq!(otp.algorithm, TOTPAlgorithm::Sha1);
+		assert_eq!(otp.value_at(1234).code, "806863");
+
+		let otp = "otpauth://totp/X:a?secret=jbsw+y3dp+ehpk+3pxp&algorithm=sha256".parse::<TOTP>()?;
+		assert_eq!(otp.get_secret(), "JBSWY3DPEHPK3PXP");
+		assert_eq!(otp.algorithm, TOTPAlgorithm::Sha256);
+
+		let otp = "otpauth://totp/X:a?secret=GEZDGNBVGY&algorithm=Sha512".parse::<TOTP>()?;
+		assert_eq!(otp.algorithm, TOTPAlgorithm::Sha512);
+
+		Ok(())
 	}
 
 	#[test]
