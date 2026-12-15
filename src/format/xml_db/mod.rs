@@ -28,15 +28,60 @@ use crate::{
 };
 
 pub fn parse_xml(data: &[u8], inner_decryptor: &mut dyn Cipher) -> Result<crate::db::Database, ParseXmlError> {
+	validate_xml_structure(data)?;
 	let data = protected::unprotect_xml(data, inner_decryptor)?;
 	let kdbx: KeePassFile = quick_xml::de::from_reader(data.as_slice())?;
 	Ok(kdbx.xml_to_db()?)
+}
+
+fn validate_xml_structure(data: &[u8]) -> Result<(), ParseXmlError> {
+	use crate::format::limits::{MAX_GROUP_DEPTH, MAX_XML_DEPTH};
+	use quick_xml::{Reader, events::Event};
+
+	let mut reader = Reader::from_reader(data);
+	let mut depth = 0usize;
+	let mut groups = 0usize;
+	loop {
+		let event = reader.read_event().map_err(quick_xml::DeError::from)?;
+		match event {
+			Event::Start(ref element) | Event::Empty(ref element) => {
+				let group = usize::from(element.local_name().as_ref() == "Group");
+				if depth >= MAX_XML_DEPTH {
+					return Err(ParseXmlError::DepthLimit);
+				}
+				if groups + group > MAX_GROUP_DEPTH {
+					return Err(UnprotectError::GroupDepthLimit.into());
+				}
+				if matches!(event, Event::Start(_)) {
+					depth += 1;
+					groups += group;
+				}
+			}
+			Event::End(element) => {
+				depth = depth.saturating_sub(1);
+				if element.local_name().as_ref() == "Group" {
+					groups = groups.saturating_sub(1);
+				}
+			}
+			Event::DocType(_) => return Err(ParseXmlError::DocType),
+			Event::Eof => return Ok(()),
+			_ => {}
+		}
+	}
 }
 
 /// Errors that can occur during parsing of the inner XML database of a KDBX file
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ParseXmlError {
+	/// Document type declarations are not supported in KDBX XML.
+	#[error("DOCTYPE is not allowed in KDBX XML")]
+	DocType,
+
+	/// The XML element nesting limit was exceeded.
+	#[error("KDBX XML exceeds the {}-level element depth limit", crate::format::limits::MAX_XML_DEPTH)]
+	DepthLimit,
+
 	/// Errors related to XML deserialization or serialization.
 	#[error("Error parsing XML inside KDBX: {0}")]
 	Xml(#[from] quick_xml::DeError),
@@ -64,7 +109,7 @@ impl KeePassFile {
 	/// Convert from XML representation to database representation.
 	fn xml_to_db(self) -> Result<crate::db::Database, UnprotectError> {
 		let mut db = crate::db::Database::new_with_root_id(GroupId::from_uuid(self.root.group.uuid.0));
-		self.root.group.xml_to_db_handle(db.root_mut())?;
+		self.root.group.xml_to_db_handle(db.root_mut(), 1)?;
 		db.recycle_bin_enabled = self.meta.recycle_bin_enabled.unwrap_or(false);
 		db.recycle_bin = self
 			.meta
@@ -210,3 +255,20 @@ mod tests {
 
 #[cfg(test)]
 mod writer_compat_tests;
+
+#[cfg(test)]
+mod structure_tests {
+	use super::*;
+
+	#[test]
+	fn rejects_doctype_and_excessive_nesting() {
+		assert!(matches!(validate_xml_structure(b"<!DOCTYPE KeePassFile><KeePassFile/>"), Err(ParseXmlError::DocType)));
+		assert!(matches!(validate_xml_structure("<x>".repeat(129).as_bytes()), Err(ParseXmlError::DepthLimit)));
+		assert!(matches!(
+			validate_xml_structure("<Group>".repeat(5000).as_bytes()),
+			Err(ParseXmlError::Unprotect(UnprotectError::GroupDepthLimit))
+		));
+		let groups = format!("{}{}", "<Group>".repeat(64), "</Group>".repeat(64));
+		assert!(validate_xml_structure(groups.as_bytes()).is_ok());
+	}
+}

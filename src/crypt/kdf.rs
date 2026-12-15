@@ -56,6 +56,9 @@ impl Argon2Kdf {
 
 impl Kdf for Argon2Kdf {
 	fn transform_key(&self, composite_key: &GenericArray<u8, U32>) -> Result<Key256, CryptographyError> {
+		if self.memory > crate::format::limits::MAX_ARGON2_MEMORY_BYTES {
+			return Err(CryptographyError::Argon2MemoryLimit);
+		}
 		let params = self.params()?;
 		let block_count = params.block_count();
 		let mut blocks = Zeroizing::new(Vec::new());
@@ -74,6 +77,19 @@ mod tests {
 	use hybrid_array::{Array as GenericArray, typenum::U32};
 
 	use super::{Argon2Kdf, Kdf};
+
+	#[test]
+	fn rejects_argon2_memory_above_the_ceiling() {
+		let kdf = Argon2Kdf {
+			memory: crate::format::limits::MAX_ARGON2_MEMORY_BYTES + 1,
+			salt: vec![0; 32],
+			iterations: 1,
+			parallelism: 1,
+			version: Version::V0x13,
+			algorithm: Algorithm::Argon2id,
+		};
+		assert!(matches!(kdf.transform_key(&GenericArray::default()), Err(super::CryptographyError::Argon2MemoryLimit)));
+	}
 
 	#[test]
 	fn argon2_converts_large_memory_values_before_narrowing() {

@@ -67,13 +67,16 @@ pub enum GroupOrEntry {
 }
 
 impl Group {
-	pub(crate) fn xml_to_db_handle(self, mut target: crate::db::GroupMut<'_>) -> Result<(), UnprotectError> {
+	pub(crate) fn xml_to_db_handle(self, mut target: crate::db::GroupMut<'_>, depth: usize) -> Result<(), UnprotectError> {
+		if depth > crate::format::limits::MAX_GROUP_DEPTH {
+			return Err(UnprotectError::GroupDepthLimit);
+		}
 		target.name = self.name;
 		for child in self.children {
 			match child {
 				GroupOrEntry::Group(g) => {
 					let new_group = target.add_group_with_id(GroupId::from_uuid(g.uuid.0))?;
-					g.xml_to_db_handle(new_group)?;
+					g.xml_to_db_handle(new_group, depth + 1)?;
 				}
 				GroupOrEntry::Entry(e) => {
 					let new_entry = target.add_entry_with_id(EntryId::from_uuid(e.uuid.0))?;

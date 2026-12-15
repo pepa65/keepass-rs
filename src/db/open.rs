@@ -1,4 +1,8 @@
+use std::io::Read;
+
 use thiserror::Error;
+
+use crate::format::limits::MAX_INPUT_BYTES;
 
 use crate::{
 	DatabaseKey,
@@ -10,14 +14,15 @@ use crate::{
 impl Database {
 	/// Parse a database from a std::io::Read
 	pub fn open(source: &mut dyn std::io::Read, key: DatabaseKey) -> Result<Database, DatabaseOpenError> {
-		let mut data = Vec::new();
-		source.read_to_end(&mut data)?;
-
-		Database::parse(data.as_ref(), key)
+		let data = read_database(source, MAX_INPUT_BYTES)?;
+		Database::parse(&data, key)
 	}
 
 	/// Parse a database from a byte slice
 	pub fn parse(data: &[u8], key: DatabaseKey) -> Result<Database, DatabaseOpenError> {
+		if data.len() > MAX_INPUT_BYTES {
+			return Err(DatabaseOpenError::InputTooLarge);
+		}
 		let database_version = DatabaseVersion::parse(data)?;
 
 		match database_version {
@@ -37,10 +42,40 @@ impl Database {
 	}
 }
 
+fn read_database(source: &mut dyn Read, limit: usize) -> Result<Vec<u8>, DatabaseOpenError> {
+	let mut data = Vec::new();
+	source.take(limit as u64).read_to_end(&mut data)?;
+	if data.len() == limit {
+		let mut extra = [0; 1];
+		match source.read_exact(&mut extra) {
+			Ok(()) => return Err(DatabaseOpenError::InputTooLarge),
+			Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {}
+			Err(error) => return Err(error.into()),
+		}
+	}
+	Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn detects_bytes_past_the_input_limit() -> Result<(), DatabaseOpenError> {
+		assert_eq!(read_database(&mut &b"abc"[..], 3)?, b"abc");
+		assert!(matches!(read_database(&mut &b"abcd"[..], 3), Err(DatabaseOpenError::InputTooLarge)));
+		Ok(())
+	}
+}
+
 /// Errors that can occur when opening a database
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum DatabaseOpenError {
+	/// The input exceeds the configured file size limit.
+	#[error("Database exceeds the {MAX_INPUT_BYTES}-byte input limit")]
+	InputTooLarge,
+
 	/// I/O errors that can occur while reading the database from the source
 	#[error(transparent)]
 	Io(#[from] std::io::Error),

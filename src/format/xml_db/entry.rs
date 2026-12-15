@@ -93,6 +93,10 @@ impl Entry {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum UnprotectError {
+	/// The XML group nesting limit was exceeded.
+	#[error("KDBX XML exceeds the {}-level group depth limit", crate::format::limits::MAX_GROUP_DEPTH)]
+	GroupDepthLimit,
+
 	#[error("Error base64 decoding protected value: {0}")]
 	Base64(#[from] base64::DecodeError),
 

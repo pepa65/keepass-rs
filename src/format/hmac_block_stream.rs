@@ -19,14 +19,15 @@ pub(crate) fn read_hmac_block_stream(data: &[u8], key: &GenericArray<u8, U64>) -
 
 	let mut out = Vec::new();
 
-	let mut pos = 0;
+	let mut rest = data;
 	let mut block_index: u64 = 0;
 
-	while pos < data.len() {
-		let hmac = data.get(pos..(pos + 32)).ok_or(BlockStreamError::Eof)?;
-		let size_bytes = data.get((pos + 32)..(pos + 36)).ok_or(BlockStreamError::Eof)?;
+	while !rest.is_empty() {
+		use crate::format::io::take_bytes;
+		let hmac = take_bytes(&mut rest, 32).ok_or(BlockStreamError::Eof)?;
+		let size_bytes = take_bytes(&mut rest, 4).ok_or(BlockStreamError::Eof)?;
 		let size = LittleEndian::read_u32(size_bytes) as usize;
-		let block = data.get((pos + 36)..(pos + 36 + size)).ok_or(BlockStreamError::Eof)?;
+		let block = take_bytes(&mut rest, size).ok_or(BlockStreamError::Eof)?;
 
 		// verify block hmac
 		let hmac_block_key = get_hmac_block_key(block_index, key);
@@ -42,7 +43,6 @@ pub(crate) fn read_hmac_block_stream(data: &[u8], key: &GenericArray<u8, U64>) -
 			return Err(BlockStreamError::BlockHashMismatch { block_index });
 		}
 
-		pos += 36 + size;
 		block_index += 1;
 
 		if size == 0 {

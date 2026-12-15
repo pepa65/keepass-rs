@@ -6,7 +6,8 @@ pub(crate) mod hmac_block_stream;
 pub(crate) mod variant_dictionary;
 pub(crate) mod xml_db;
 
-mod io;
+pub(crate) mod io;
+pub(crate) mod limits;
 
 use std::io::Write;
 

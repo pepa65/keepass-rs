@@ -52,49 +52,43 @@ impl VariantDictionary {
 			return Err(VariantDictionaryError::InvalidVersion { version });
 		}
 
-		let mut pos = 2;
+		let mut rest = buffer.get(2..).ok_or(VariantDictionaryError::UnexpectedEof)?;
 		let mut data = HashMap::new();
-
-		while pos + 9 < buffer.len() {
-			let value_type = *buffer.get(pos).ok_or(VariantDictionaryError::UnexpectedEof)?;
-			pos += 1;
-
-			let key_length = buffer.get(pos..(pos + 4)).ok_or(VariantDictionaryError::UnexpectedEof)?;
-			let key_length = LittleEndian::read_u32(key_length) as usize;
-			pos += 4;
-
-			let key = buffer.get(pos..(pos + key_length)).ok_or(VariantDictionaryError::UnexpectedEof)?;
-			let key = String::from_utf8_lossy(key).to_string();
-			pos += key_length;
-
-			let value_length = buffer.get(pos..(pos + 4)).ok_or(VariantDictionaryError::UnexpectedEof)?;
-			let value_length = LittleEndian::read_u32(value_length) as usize;
-			pos += 4;
-
-			let value_buffer = buffer.get(pos..(pos + value_length)).ok_or(VariantDictionaryError::UnexpectedEof)?;
-			pos += value_length;
-
-			let value = match value_type {
-				U32_TYPE_ID => VariantDictionaryValue::UInt32(LittleEndian::read_u32(value_buffer)),
-				U64_TYPE_ID => VariantDictionaryValue::UInt64(LittleEndian::read_u64(value_buffer)),
-				BOOL_TYPE_ID => VariantDictionaryValue::Bool(value_buffer != [0]),
-				I32_TYPE_ID => VariantDictionaryValue::Int32(LittleEndian::read_i32(value_buffer)),
-				I64_TYPE_ID => VariantDictionaryValue::Int64(LittleEndian::read_i64(value_buffer)),
-				STR_TYPE_ID => VariantDictionaryValue::String(String::from_utf8_lossy(value_buffer).to_string()),
-				BYTES_TYPE_ID => VariantDictionaryValue::ByteArray(value_buffer.to_vec()),
-				_ => {
-					return Err(VariantDictionaryError::InvalidValueType { value_type });
+		loop {
+			use crate::format::io::take_bytes;
+			let (value_type, remaining) = rest.split_first().ok_or(VariantDictionaryError::NotTerminated)?;
+			rest = remaining;
+			if *value_type == VARIANT_DICTIONARY_END {
+				if !rest.is_empty() {
+					return Err(VariantDictionaryError::NotTerminated);
 				}
+				break;
+			}
+			let key_length = take_bytes(&mut rest, 4).ok_or(VariantDictionaryError::UnexpectedEof)?;
+			let key = take_bytes(&mut rest, LittleEndian::read_u32(key_length) as usize).ok_or(VariantDictionaryError::UnexpectedEof)?;
+			let key = String::from_utf8_lossy(key).into_owned();
+			let value_length = take_bytes(&mut rest, 4).ok_or(VariantDictionaryError::UnexpectedEof)?;
+			let value = take_bytes(&mut rest, LittleEndian::read_u32(value_length) as usize).ok_or(VariantDictionaryError::UnexpectedEof)?;
+
+			let invalid_size = || VariantDictionaryError::InvalidValueSize { value_type: *value_type, length: value.len() };
+			let value = match *value_type {
+				U32_TYPE_ID => VariantDictionaryValue::UInt32(u32::from_le_bytes(value.try_into().map_err(|_| invalid_size())?)),
+				U64_TYPE_ID => VariantDictionaryValue::UInt64(u64::from_le_bytes(value.try_into().map_err(|_| invalid_size())?)),
+				BOOL_TYPE_ID if value.len() == 1 => VariantDictionaryValue::Bool(value != [0]),
+				BOOL_TYPE_ID => return Err(invalid_size()),
+				I32_TYPE_ID => VariantDictionaryValue::Int32(i32::from_le_bytes(value.try_into().map_err(|_| invalid_size())?)),
+				I64_TYPE_ID => VariantDictionaryValue::Int64(i64::from_le_bytes(value.try_into().map_err(|_| invalid_size())?)),
+				STR_TYPE_ID => VariantDictionaryValue::String(String::from_utf8_lossy(value).into_owned()),
+				BYTES_TYPE_ID => VariantDictionaryValue::ByteArray(value.to_vec()),
+				value_type => return Err(VariantDictionaryError::InvalidValueType { value_type }),
 			};
 
-			data.insert(key, value);
-		}
-
-		if pos == buffer.len() || *buffer.get(pos).ok_or(VariantDictionaryError::UnexpectedEof)? != VARIANT_DICTIONARY_END {
-			// even though we can determine when to stop parsing a VariantDictionary by where we
-			// are in the buffer, there should always be a value_type = 0 entry to denote that a
-			// VariantDictionary is finished
-			return Err(VariantDictionaryError::NotTerminated);
+			match data.entry(key) {
+				std::collections::hash_map::Entry::Occupied(entry) => return Err(VariantDictionaryError::DuplicateKey(entry.key().clone())),
+				std::collections::hash_map::Entry::Vacant(entry) => {
+					entry.insert(value);
+				}
+			}
 		}
 
 		Ok(VariantDictionary(data))
@@ -308,6 +302,19 @@ impl<'a> From<&'a VariantDictionaryValue> for Option<&'a Vec<u8>> {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum VariantDictionaryError {
+	/// The dictionary contains a repeated key.
+	#[error("Duplicate variant dictionary key: {0}")]
+	DuplicateKey(String),
+
+	/// A fixed-width value was encoded with an incorrect byte length.
+	#[error("Invalid byte length {length} for variant dictionary value type {value_type}")]
+	InvalidValueSize {
+		/// Value type identifier.
+		value_type: u8,
+		/// Actual byte length.
+		length: usize,
+	},
+
 	/// An invalid VariantDictionary version was encountered.
 	#[error("Invalid variant dictionary version: {}", version)]
 	InvalidVersion {
@@ -375,6 +382,14 @@ mod variant_dictionary_tests {
 		assert!(matches!(res, Err(VariantDictionaryError::InvalidValueType { value_type: 0xAA })));
 
 		Ok(())
+	}
+
+	#[test]
+	fn rejects_short_scalars_and_duplicate_keys() {
+		let short_value = hex!("000104010000004101000000ff00");
+		assert!(matches!(VariantDictionary::parse(&short_value), Err(VariantDictionaryError::InvalidValueSize { .. })));
+		let duplicate_key = hex!("00010401000000410400000001000000040100000041040000000200000000");
+		assert!(matches!(VariantDictionary::parse(&duplicate_key), Err(VariantDictionaryError::DuplicateKey(key)) if key == "A"));
 	}
 
 	#[test]

@@ -137,14 +137,14 @@ fn parse_outer_header(data: &[u8]) -> Result<(KDBX4OuterHeader, usize), Kdbx4Out
 		//   entry_buffer: [u8; entry_length]       // the entry buffer
 		// )
 
-		let entry_type = data.get(pos).ok_or(Kdbx4OuterHeaderError::UnexpectedEof)?;
-		let entry_length = data.get(pos + 1..(pos + 5)).ok_or(Kdbx4OuterHeaderError::UnexpectedEof)?;
-
-		let entry_length: usize = LittleEndian::read_u32(entry_length) as usize;
-
-		let entry_buffer = data.get((pos + 5)..(pos + 5 + entry_length)).ok_or(Kdbx4OuterHeaderError::UnexpectedEof)?;
-
-		pos += 5 + entry_length;
+		let mut rest = data.get(pos..).ok_or(Kdbx4OuterHeaderError::UnexpectedEof)?;
+		let entry_type = crate::format::io::take_bytes(&mut rest, 1)
+			.and_then(|bytes| bytes.first())
+			.ok_or(Kdbx4OuterHeaderError::UnexpectedEof)?;
+		let entry_length = crate::format::io::take_bytes(&mut rest, 4).ok_or(Kdbx4OuterHeaderError::UnexpectedEof)?;
+		let entry_length = LittleEndian::read_u32(entry_length) as usize;
+		let entry_buffer = crate::format::io::take_bytes(&mut rest, entry_length).ok_or(Kdbx4OuterHeaderError::UnexpectedEof)?;
+		pos = data.len() - rest.len();
 
 		match *entry_type {
 			HEADER_END => {
@@ -158,6 +158,9 @@ fn parse_outer_header(data: &[u8]) -> Result<(KDBX4OuterHeader, usize), Kdbx4Out
 			}
 
 			HEADER_COMPRESSION_ID => {
+				if entry_buffer.len() != 4 {
+					return Err(Kdbx4OuterHeaderError::InvalidFieldSize);
+				}
 				compression_config = Some(CompressionConfig::try_from(LittleEndian::read_u32(entry_buffer))?);
 			}
 
@@ -166,6 +169,9 @@ fn parse_outer_header(data: &[u8]) -> Result<(KDBX4OuterHeader, usize), Kdbx4Out
 			HEADER_ENCRYPTION_IV => outer_iv = Some(entry_buffer.to_vec()),
 
 			HEADER_KDF_PARAMS => {
+				if kdf_config.is_some() {
+					return Err(Kdbx4OuterHeaderError::DuplicateEntry(*entry_type));
+				}
 				let vd = VariantDictionary::parse(entry_buffer).map_err(Kdbx4OuterHeaderError::ParseKdfConfig)?;
 
 				let (kconf, kseed) = vd.try_into()?;
@@ -207,6 +213,14 @@ fn parse_outer_header(data: &[u8]) -> Result<(KDBX4OuterHeader, usize), Kdbx4Out
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Kdbx4OuterHeaderError {
+	/// A scalar header field has the wrong byte length.
+	#[error("Invalid scalar field size in outer header")]
+	InvalidFieldSize,
+
+	/// The header repeats a KDF field.
+	#[error("Duplicate outer header entry: {0}")]
+	DuplicateEntry(u8),
+
 	/// The file ended unexpectedly while parsing the outer header
 	#[error("Unexpected end of file while parsing outer header")]
 	UnexpectedEof,
@@ -258,7 +272,8 @@ fn parse_inner_header(data: &[u8]) -> Result<(KDBX4InnerHeader, usize), Kdbx4Inn
 			INNER_HEADER_END => break,
 
 			INNER_HEADER_RANDOM_STREAM_ID => {
-				inner_random_stream = Some(InnerCipherConfig::try_from(LittleEndian::read_u32(entry_buffer))?);
+				let id = entry_buffer.try_into().map_err(|_| Kdbx4InnerHeaderError::InvalidFieldSize)?;
+				inner_random_stream = Some(InnerCipherConfig::try_from(u32::from_le_bytes(id))?);
 			}
 
 			INNER_HEADER_RANDOM_STREAM_KEY => inner_random_stream_key = Some(entry_buffer.to_vec().into()),
@@ -293,6 +308,10 @@ fn parse_inner_header(data: &[u8]) -> Result<(KDBX4InnerHeader, usize), Kdbx4Inn
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Kdbx4InnerHeaderError {
+	/// A scalar header field has the wrong byte length.
+	#[error("Invalid scalar field size in inner header")]
+	InvalidFieldSize,
+
 	/// Errors related to the inner cipher configuration
 	#[error(transparent)]
 	InnerCipherConfig(#[from] crate::config::InnerCipherConfigError),
@@ -334,4 +353,33 @@ pub enum Kdbx4OpenError {
 	/// Errors related to the HMAC-verified block stream of the KDBX4 file
 	#[error(transparent)]
 	BlockStream(#[from] hmac_block_stream::BlockStreamError),
+}
+
+#[cfg(test)]
+mod header_tests {
+	use super::*;
+	use crate::format::io::WriteLengthTaggedExt;
+
+	#[test]
+	fn rejects_short_header_scalars() {
+		let mut data = vec![0; DatabaseVersion::get_version_header_size()];
+		data.extend_from_slice(&[HEADER_COMPRESSION_ID, 1, 0, 0, 0, 0]);
+		assert!(matches!(parse_outer_header(&data), Err(Kdbx4OuterHeaderError::InvalidFieldSize)));
+
+		let inner = [INNER_HEADER_RANDOM_STREAM_ID, 1, 0, 0, 0, 0];
+		assert!(matches!(parse_inner_header(&inner), Err(Kdbx4InnerHeaderError::InvalidFieldSize)));
+	}
+
+	#[test]
+	fn rejects_repeated_kdf_params() -> std::io::Result<()> {
+		let mut data = vec![0; DatabaseVersion::get_version_header_size()];
+		let mut dictionary = Vec::new();
+		KdfConfig::Aes { rounds: 1 }.to_variant_dictionary(&[0; 32]).dump(&mut dictionary)?;
+		for _ in 0..2 {
+			data.push(HEADER_KDF_PARAMS);
+			data.write_with_len(&dictionary)?;
+		}
+		assert!(matches!(parse_outer_header(&data), Err(Kdbx4OuterHeaderError::DuplicateEntry(HEADER_KDF_PARAMS))));
+		Ok(())
+	}
 }

@@ -68,6 +68,10 @@ pub(crate) fn calculate_sha512(elements: &[&[u8]]) -> GenericArray<u8, U64> {
 #[derive(Error, Debug)]
 #[non_exhaustive]
 pub enum CryptographyError {
+	/// The configured Argon2 workspace exceeds the memory ceiling.
+	#[error("Argon2 memory exceeds the {}-byte limit", crate::format::limits::MAX_ARGON2_MEMORY_BYTES)]
+	Argon2MemoryLimit,
+
 	/// An invalid key length was provided
 	#[error(transparent)]
 	InvalidLength(#[from] InvalidLength),

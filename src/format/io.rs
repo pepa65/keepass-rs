@@ -12,3 +12,10 @@ pub trait WriteLengthTaggedExt: Write {
 }
 
 impl<W: Write + ?Sized> WriteLengthTaggedExt for W {}
+
+/// Consume a prefix only if the requested length is present.
+pub(crate) fn take_bytes<'a>(input: &mut &'a [u8], len: usize) -> Option<&'a [u8]> {
+	let (prefix, rest) = input.split_at_checked(len)?;
+	*input = rest;
+	Some(prefix)
+}

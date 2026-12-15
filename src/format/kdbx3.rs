@@ -54,14 +54,15 @@ fn parse_outer_header(data: &[u8]) -> Result<KDBX3Header, Kdbx3OuterHeaderError>
 		//   entry_buffer: [u8; entry_length]       // the entry buffer
 		// )
 
-		let entry_type = *data.get(pos).ok_or(Kdbx3OuterHeaderError::UnexpectedEof)?;
-
-		let entry_length = data.get((pos + 1)..(pos + 3)).ok_or(Kdbx3OuterHeaderError::UnexpectedEof)?;
-		let entry_length: usize = LittleEndian::read_u16(entry_length) as usize;
-
-		let entry_buffer = data.get((pos + 3)..(pos + 3 + entry_length)).ok_or(Kdbx3OuterHeaderError::UnexpectedEof)?;
-
-		pos += 3 + entry_length;
+		let mut rest = data.get(pos..).ok_or(Kdbx3OuterHeaderError::UnexpectedEof)?;
+		let entry_type = crate::format::io::take_bytes(&mut rest, 1)
+			.and_then(|bytes| bytes.first())
+			.copied()
+			.ok_or(Kdbx3OuterHeaderError::UnexpectedEof)?;
+		let entry_length = crate::format::io::take_bytes(&mut rest, 2).ok_or(Kdbx3OuterHeaderError::UnexpectedEof)?;
+		let entry_length = LittleEndian::read_u16(entry_length) as usize;
+		let entry_buffer = crate::format::io::take_bytes(&mut rest, entry_length).ok_or(Kdbx3OuterHeaderError::UnexpectedEof)?;
+		pos = data.len() - rest.len();
 
 		match entry_type {
 			// END - finished parsing header
@@ -80,6 +81,9 @@ fn parse_outer_header(data: &[u8]) -> Result<KDBX3Header, Kdbx3OuterHeaderError>
 
 			// COMPRESSIONFLAGS - first byte determines compression of payload
 			3 => {
+				if entry_buffer.len() != 4 {
+					return Err(Kdbx3OuterHeaderError::InvalidFieldSize);
+				}
 				compression = Some(CompressionConfig::try_from(LittleEndian::read_u32(entry_buffer))?);
 			}
 
@@ -90,7 +94,13 @@ fn parse_outer_header(data: &[u8]) -> Result<KDBX3Header, Kdbx3OuterHeaderError>
 			5 => transform_seed = Some(entry_buffer.to_vec()),
 
 			// TRANSFORMROUNDS - Number of rounds used in derivation of transformed key
-			6 => transform_rounds = Some(LittleEndian::read_u64(entry_buffer)),
+			6 => {
+				if transform_rounds.is_some() {
+					return Err(Kdbx3OuterHeaderError::DuplicateEntry(entry_type));
+				}
+				let rounds = entry_buffer.try_into().map_err(|_| Kdbx3OuterHeaderError::InvalidFieldSize)?;
+				transform_rounds = Some(u64::from_le_bytes(rounds));
+			}
 
 			// ENCRYPTIONIV - Initialization Vector for decrypting the payload
 			7 => outer_iv = Some(entry_buffer.to_vec()),
@@ -104,6 +114,9 @@ fn parse_outer_header(data: &[u8]) -> Result<KDBX3Header, Kdbx3OuterHeaderError>
 			// INNERRANDOMSTREAMID - specifies which cipher suite
 			//                       to use for decrypting the inner protected values
 			10 => {
+				if entry_buffer.len() != 4 {
+					return Err(Kdbx3OuterHeaderError::InvalidFieldSize);
+				}
 				inner_cipher = Some(InnerCipherConfig::try_from(LittleEndian::read_u32(entry_buffer))?);
 			}
 
@@ -151,6 +164,14 @@ fn parse_outer_header(data: &[u8]) -> Result<KDBX3Header, Kdbx3OuterHeaderError>
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Kdbx3OuterHeaderError {
+	/// A scalar header field has the wrong byte length.
+	#[error("Invalid scalar field size in outer header")]
+	InvalidFieldSize,
+
+	/// The header repeats a KDF field.
+	#[error("Duplicate outer header entry: {0}")]
+	DuplicateEntry(u8),
+
 	/// Errors related to parsing the inner cipher configuration
 	#[error(transparent)]
 	InnerCipher(#[from] crate::config::InnerCipherConfigError),
@@ -303,4 +324,23 @@ pub enum Kdbx3OpenError {
 	/// Errors related to parsing the inner XML database of the KDBX3 file
 	#[error(transparent)]
 	Xml(#[from] crate::format::xml_db::ParseXmlError),
+}
+
+#[cfg(test)]
+mod header_tests {
+	use super::*;
+
+	#[test]
+	fn rejects_short_scalars_and_repeated_transform_rounds() {
+		let mut data = vec![0; DatabaseVersion::get_version_header_size()];
+		data.extend_from_slice(&[6, 1, 0, 0]);
+		assert!(matches!(parse_outer_header(&data), Err(Kdbx3OuterHeaderError::InvalidFieldSize)));
+
+		let mut data = vec![0; DatabaseVersion::get_version_header_size()];
+		for _ in 0..2 {
+			data.extend_from_slice(&[6, 8, 0]);
+			data.extend_from_slice(&1u64.to_le_bytes());
+		}
+		assert!(matches!(parse_outer_header(&data), Err(Kdbx3OuterHeaderError::DuplicateEntry(6))));
+	}
 }
