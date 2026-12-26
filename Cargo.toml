@@ -39,7 +39,7 @@ cipher = { version = "0.5", features = ["block-padding", "alloc", "zeroize"] }
 twofish = { version = "0.8", features = ["zeroize"] }
 cbc = { version = "0.2", features = ["zeroize"] }
 
-uuid = { version = "1.18.1", features = ["v4", "serde"] }
+uuid = { default-features = false, version = "1.18.1", features = ["v4", "serde"] }
 indexmap = { version = "2", features = ["serde"] }
 hex = { version = "0.4" }
 hybrid-array = { version = "0.4", features = ["zeroize"] }
