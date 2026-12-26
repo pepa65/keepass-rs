@@ -1,6 +1,9 @@
 use aes::Aes256;
 use cipher::BlockModeEncrypt;
-use cipher::{BlockModeDecrypt, block_padding::Pkcs7};
+use cipher::{
+	BlockModeDecrypt,
+	block_padding::{NoPadding, Padding, Pkcs7},
+};
 use hybrid_array::Array as GenericArray;
 use salsa20::{
 	Salsa20,
@@ -12,7 +15,17 @@ use crate::crypt::{CryptographyError, sha256_key};
 
 pub(crate) trait Cipher {
 	fn encrypt(&mut self, plaintext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError>;
-	fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError>;
+	fn decrypt_raw(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError>;
+
+	fn remove_padding(&self, _data: &mut Vec<u8>) -> Result<(), CryptographyError> {
+		Ok(())
+	}
+
+	fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError> {
+		let mut data = self.decrypt_raw(ciphertext)?;
+		self.remove_padding(&mut data)?;
+		Ok(data)
+	}
 
 	/// The number of bytes expected by the cipher as an initialization vector.
 	fn iv_size() -> usize
@@ -23,6 +36,19 @@ pub(crate) trait Cipher {
 	fn key_size() -> usize
 	where
 		Self: Sized;
+}
+
+fn remove_pkcs7(data: &mut Vec<u8>) -> Result<(), CryptographyError> {
+	let blocks = hybrid_array::Array::<u8, hybrid_array::typenum::U16>::slice_as_chunks(data);
+	if !blocks.1.is_empty() {
+		return Err(cipher::block_padding::Error.into());
+	}
+	let len = Pkcs7::unpad_blocks(blocks.0)?.len();
+	if let Some(padding) = data.get_mut(len..) {
+		padding.zeroize();
+	}
+	data.truncate(len);
+	Ok(())
 }
 
 type Aes256CbcEncryptor = cbc::Encryptor<Aes256>;
@@ -44,15 +70,15 @@ impl Cipher for AES256Cipher {
 		Ok(Zeroizing::new(cipher.encrypt_padded_vec::<Pkcs7>(plaintext)))
 	}
 
-	fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError> {
+	fn decrypt_raw(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError> {
 		let cipher = Aes256CbcDecryptor::new_from_slices(&self.key, &self.iv)?;
-		let mut out = Zeroizing::new(vec![0; ciphertext.len()]);
-		let len = cipher.decrypt_padded_b2b::<Pkcs7>(ciphertext, out.as_mut_slice())?.len();
-		if let Some(padding) = out.get_mut(len..) {
-			padding.zeroize();
-		}
-		out.truncate(len);
-		Ok(out)
+		let mut data = Zeroizing::new(ciphertext.to_vec());
+		cipher.decrypt_padded::<NoPadding>(data.as_mut_slice())?;
+		Ok(data)
+	}
+
+	fn remove_padding(&self, data: &mut Vec<u8>) -> Result<(), CryptographyError> {
+		remove_pkcs7(data)
 	}
 
 	fn iv_size() -> usize {
@@ -83,15 +109,15 @@ impl Cipher for TwofishCipher {
 		Ok(Zeroizing::new(cipher.encrypt_padded_vec::<twofish::cipher::block_padding::Pkcs7>(plaintext)))
 	}
 
-	fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError> {
+	fn decrypt_raw(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError> {
 		let cipher = TwofishCbcDecryptor::new_from_slices(&self.key, &self.iv)?;
-		let mut buf = Zeroizing::new(ciphertext.to_vec());
-		let len = cipher.decrypt_padded::<twofish::cipher::block_padding::Pkcs7>(buf.as_mut_slice())?.len();
-		if let Some(padding) = buf.get_mut(len..) {
-			padding.zeroize();
-		}
-		buf.truncate(len);
-		Ok(buf)
+		let mut data = Zeroizing::new(ciphertext.to_vec());
+		cipher.decrypt_padded::<NoPadding>(data.as_mut_slice())?;
+		Ok(data)
+	}
+
+	fn remove_padding(&self, data: &mut Vec<u8>) -> Result<(), CryptographyError> {
+		remove_pkcs7(data)
 	}
 
 	fn iv_size() -> usize {
@@ -123,7 +149,7 @@ impl Cipher for Salsa20Cipher {
 		Ok(buffer)
 	}
 
-	fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError> {
+	fn decrypt_raw(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError> {
 		let mut buffer = Zeroizing::new(Vec::from(ciphertext));
 		self.cipher.apply_keystream(buffer.as_mut_slice());
 		Ok(buffer)
@@ -166,7 +192,7 @@ impl Cipher for ChaCha20Cipher {
 		self.cipher.apply_keystream(buffer.as_mut_slice());
 		Ok(buffer)
 	}
-	fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError> {
+	fn decrypt_raw(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError> {
 		let mut buffer = Zeroizing::new(Vec::from(ciphertext));
 		self.cipher.apply_keystream(buffer.as_mut_slice());
 		Ok(buffer)
@@ -191,7 +217,7 @@ impl Cipher for PlainCipher {
 	fn encrypt(&mut self, plaintext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError> {
 		Ok(Zeroizing::new(Vec::from(plaintext)))
 	}
-	fn decrypt(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError> {
+	fn decrypt_raw(&mut self, ciphertext: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptographyError> {
 		Ok(Vec::from(ciphertext).into())
 	}
 

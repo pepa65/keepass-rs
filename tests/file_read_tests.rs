@@ -35,6 +35,28 @@ mod file_read_tests {
 	}
 
 	#[test]
+	fn wrong_password_in_legacy_formats() -> Result<(), DatabaseOpenError> {
+		for path in ["tests/resources/test_db_with_password.kdbx", "tests/resources/test_db_kdb_with_password.kdb"] {
+			let key = DatabaseKey::new().with_password("wrong");
+			assert!(matches!(
+				Database::open(&mut File::open(path)?, key),
+				Err(DatabaseOpenError::Key(keepass::DatabaseKeyError::IncorrectKey))
+			));
+		}
+		Ok(())
+	}
+
+	#[test]
+	fn kdbx3_damage_to_final_padding_is_a_cryptography_error() -> Result<(), DatabaseOpenError> {
+		let mut data = std::fs::read("tests/resources/test_db_with_password.kdbx")?;
+		let index = data.len() - 17;
+		data[index] ^= 0x80;
+		let key = DatabaseKey::new().with_password("demopass");
+		assert!(matches!(Database::parse(&data, key), Err(DatabaseOpenError::Cryptography(_))));
+		Ok(())
+	}
+
+	#[test]
 	fn open_kdbx3_with_password() -> Result<(), DatabaseOpenError> {
 		let path = Path::new("tests/resources/test_db_with_password.kdbx");
 		let db = Database::open(&mut File::open(path)?, DatabaseKey::new().with_password("demopass"))?;

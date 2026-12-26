@@ -339,7 +339,11 @@ pub(crate) fn parse_kdb(data: &[u8], db_key: &DatabaseKey) -> Result<Database, D
 	let payload = outer_cipher_config
 		.get_cipher(&master_key, header.encryption_iv.as_ref())
 		.expect("Database key correctly derived")
-		.decrypt(payload_encrypted)?;
+		.decrypt(payload_encrypted)
+		.map_err(|error| match error {
+			crate::crypt::CryptographyError::InvalidPadding(_) => DatabaseOpenError::Key(DatabaseKeyError::IncorrectKey),
+			other => other.into(),
+		})?;
 
 	// Check if we decrypted correctly
 	let hash = calculate_sha256(&[&payload]);

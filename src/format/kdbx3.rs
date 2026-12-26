@@ -248,7 +248,8 @@ pub(crate) fn decrypt_kdbx3(data: &[u8], db_key: &DatabaseKey) -> Result<(Databa
 	let master_key = sha256_key(&[header.master_seed.as_ref(), &transformed_key]);
 
 	// Decrypt payload
-	let payload = config.outer_cipher_config.get_cipher(&master_key, header.outer_iv.as_ref())?.decrypt(payload_encrypted)?;
+	let mut cipher = config.outer_cipher_config.get_cipher(&master_key, header.outer_iv.as_ref())?;
+	let mut payload = cipher.decrypt_raw(payload_encrypted)?;
 
 	// Check if we decrypted correctly
 	let payload_start = payload.get(0..header.stream_start.len()).ok_or(DatabaseOpenError::UnexpectedEof)?;
@@ -256,6 +257,8 @@ pub(crate) fn decrypt_kdbx3(data: &[u8], db_key: &DatabaseKey) -> Result<(Databa
 		return Err(DatabaseKeyError::IncorrectKey.into());
 	}
 
+	// A matching stream prefix lets us report damage to the final block separately.
+	cipher.remove_padding(&mut payload)?;
 	let mut buf = Zeroizing::new(Vec::with_capacity(payload.len()));
 
 	pos = 32;
