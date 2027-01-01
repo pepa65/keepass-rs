@@ -1,4 +1,4 @@
-use base32;
+use base32::{RFC4648, RFC4648_NOPAD};
 use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
@@ -148,7 +148,7 @@ impl std::str::FromStr for TOTP {
 		let mut secret = secret.ok_or(TOTPError::MissingField("secret"))?;
 		secret.retain(|c| !c.is_whitespace());
 		secret.make_ascii_uppercase();
-		let secret = base32::decode(base32::Alphabet::Rfc4648 { padding: true }, &secret).ok_or(TOTPError::Base32)?;
+		let secret = RFC4648_NOPAD.decode(secret.trim_end_matches('=')).map_err(|_| TOTPError::Base32)?;
 		Ok(Self { label, secret, issuer, period, digits, algorithm })
 	}
 }
@@ -220,7 +220,7 @@ impl TOTP {
 
 	/// Get the base32-encoded secret key for this TOTP.
 	pub fn get_secret(&self) -> String {
-		base32::encode(base32::Alphabet::Rfc4648 { padding: true }, &self.secret)
+		RFC4648.encode(&self.secret)
 	}
 }
 
